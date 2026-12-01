@@ -29,7 +29,7 @@ Liveness and readiness in one call. No secrets are returned.
 ```
 
 | HTTP | `status` | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | 200 | `ok` | Model server reachable, model installed, OCR available (or disabled). |
 | 200 | `degraded` | Text extraction works, but OCR is enabled and not installed: scans will fail. |
 | 503 | `unavailable` | Ollama is unreachable or the configured model is not installed. |
@@ -41,7 +41,7 @@ The result is cached for 5 seconds.
 `multipart/form-data`:
 
 | Field | Required | Notes |
-|---|---|---|
+| --- | --- | --- |
 | `file` | yes | One PDF or image (PNG, JPEG, TIFF, BMP, WebP). Identified by content, not by name or declared type. Default limit 15 MB. |
 | `mode` | no | `auto` (default): PDF text, then OCR. `text`: PDF text layer only. `ocr`: force OCR. |
 | `buyer_hint` | no | The buyer's name (≤ 200 chars), so the buyer is not mistaken for the vendor. |
@@ -122,7 +122,7 @@ Every failure is JSON: `{ "error": { "code", "message", "request_id" } }`, with 
 `X-Request-ID` header repeating the id. Messages never contain document text.
 
 | HTTP | `code` | Meaning | Retry? |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 400 | `invalid_request` | No `file`, empty file, bad `mode`, `buyer_hint` too long, or `mode=text` for an image. | No |
 | 401 | `unauthorized` | Missing or wrong API key. | No |
 | 404 / 405 | `not_found` / `method_not_allowed` | Unknown path or method. | No |

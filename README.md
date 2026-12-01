@@ -7,7 +7,7 @@ schema, then checks every value against the document text before returning it.
 AppNote never loads or runs a model. It calls this service over HTTP with a URL and an API key.
 The service, Ollama and AppNote are installed, started, stopped and updated independently.
 
-```
+``` flowcart
 AppNote  --HTTPS/HTTP + API key-->  quotation_service (this repo)  --localhost-->  Ollama  (CPU)
                                        |  PDF text -> OCR (Tesseract) -> model -> verify -> JSON
 ```
@@ -93,7 +93,7 @@ Windows is supported by the code but the systemd steps above are the ones docume
 ## Start, stop, update
 
 | Task | Command |
-|---|---|
+| --- | --- |
 | Start / stop / restart the service | `sudo systemctl start\|stop\|restart quotation-service` |
 | Status and logs | `systemctl status quotation-service` · `journalctl -u quotation-service -f` |
 | Start / stop / restart Ollama | `sudo systemctl start\|stop\|restart ollama` |
