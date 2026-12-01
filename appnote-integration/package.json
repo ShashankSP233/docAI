@@ -1,0 +1,9 @@
+{
+  "name": "appnote-integration",
+  "private": true,
+  "type": "module",
+  "description": "Client + mapping for AppNote to call the quotation extraction service. Copy into AppNote by hand; see APPLY.md.",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

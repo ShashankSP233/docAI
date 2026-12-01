@@ -1,0 +1,30 @@
+# /etc/systemd/system/quotation-service.service
+# Install:  sudo cp quotation-service.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#           sudo systemctl enable --now quotation-service
+[Unit]
+Description=Quotation extraction service (docAI) for AppNote
+After=network-online.target ollama.service
+Wants=ollama.service
+
+[Service]
+Type=simple
+User=docai
+Group=docai
+WorkingDirectory=/opt/docai
+# Settings live outside the code directory and are readable only by root and the service user.
+EnvironmentFile=/etc/docai/quotation-service.env
+ExecStart=/opt/docai/.venv/bin/python -m quotation_service
+Restart=on-failure
+RestartSec=5
+
+# Hardening. The service needs no write access to the system and no private home dirs.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
