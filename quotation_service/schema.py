@@ -10,7 +10,7 @@ from __future__ import annotations
 MAX_LINE_ITEMS = 60
 
 HEADER_KEYS = (
-    "vendor_name", "vendor_gstin", "vendor_pan", "buyer_name",
+    "vendor_name", "vendor_city", "vendor_gstin", "vendor_pan", "buyer_name",
     "quotation_ref", "quotation_date", "validity",
     "delivery_text", "delivery_basis",
     "payment_terms_text", "advance_percent", "credit_period",
@@ -18,7 +18,7 @@ HEADER_KEYS = (
     "warranty_text",
     "gst_rate", "cgst_rate", "sgst_rate", "igst_rate", "gst_amount",
     "currency", "discount_amount", "freight_amount", "other_charges",
-    "quoted_basic", "quoted_total",
+    "quoted_basic", "quoted_total", "gst_treatment",
 )
 
 # Short keys keep the model's output (and CPU time) down on long quotations.

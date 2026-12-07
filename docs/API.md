@@ -22,7 +22,8 @@ Liveness and readiness in one call. No secrets are returned.
   "status": "ok",
   "api_version": "v1",
   "service_version": "1.0.0",
-  "ollama": { "reachable": true, "model": "qwen2.5:3b-instruct", "model_available": true },
+  "ollama": { "reachable": true, "model": "qwen2.5:3b-instruct", "model_available": true,
+               "prompt_version": "quotation-copy-2026-12-07.2" },
   "ocr": { "enabled": true, "available": true },
   "vision_fallback": false
 }
@@ -73,9 +74,10 @@ upper bound; weeks = 7 days, months = 30 days; `"ready stock"` → `0`); `printe
     "ocr_confidence": null,
     "text_truncated": false
   },
-  "model": { "provider": "ollama", "name": "qwen2.5:3b-instruct", "vision": false },
+  "model": { "provider": "ollama", "name": "qwen2.5:3b-instruct", "vision": false,
+              "prompt_version": "quotation-copy-2026-12-07.2" },
   "quotation": {
-    "vendor":   { "name": F, "gstin": F, "pan": F },
+    "vendor":   { "name": F, "city": F, "gstin": F, "pan": F },
     "buyer":    { "name": F },
     "reference": F,
     "date": F,                       // value: "2026-07-30"
@@ -83,7 +85,8 @@ upper bound; weeks = 7 days, months = 30 days; `"ready stock"` → `0`); `printe
     "delivery": { "days": F, "text": F, "basis": F },
     "payment":  { "advance_percent": F, "credit_days": F, "retention_percent": F,
                   "retention_release_days": F, "terms_text": F },
-    "tax":      { "gst_rate": F, "cgst_rate": F, "sgst_rate": F, "igst_rate": F, "gst_amount": F },
+    "tax":      { "gst_rate": F, "cgst_rate": F, "sgst_rate": F, "igst_rate": F, "gst_amount": F,
+                  "gst_treatment": F },
     "commercials": { "currency": F, "discount_amount": F, "freight_amount": F,
                      "other_charges": F, "quoted_basic": F, "quoted_total": F },
     "warranty_text": F,
@@ -104,6 +107,12 @@ extracted list, not necessarily a printed serial number. Discounts are returned 
 magnitudes. Dates are read day-first (Indian convention); month-first is used only where
 day-first is impossible. A combined GST rate is **not** computed from CGST and SGST: both
 halves are returned and the caller combines them.
+
+`vendor.city` is read only from the supplier address. `tax.gst_treatment.value` is `included`,
+`exclusive`, or `unknown`. It uses explicit tax wording where present and otherwise may infer
+from reconciled printed basic, GST and total figures; inferred classifications have evidence but
+no `printed` text and produce a `gst_treatment_inferred` warning. AppNote treats an unknown
+printed total as inclusive until a reviewer marks it exclusive, preventing GST from being added twice.
 
 `document.text_source` is `pdf_text`, `ocr` or `vision` (the optional image-reading fallback;
 values then carry no evidence and a warning says so).
@@ -144,10 +153,14 @@ Every failure is JSON: `{ "error": { "code", "message", "request_id" } }`, with 
 - Model time per document: `QUOTATION_SERVICE_OLLAMA_TIMEOUT_S` (default 240 s), capped by the
   whole-request limit `QUOTATION_SERVICE_REQUEST_TIMEOUT_S` (default 300 s). On timeout the
   connection to Ollama is closed, so the generation is abandoned rather than finished for nobody.
-- Clients should allow longer than the request limit (AppNote defaults to 330 s) and must expect
+- When a user explicitly asks AppNote to read again with AI, AppNote retries `429 busy` using
+  `Retry-After`; its default total wait budget is 660 s, enough for one maximum-length queued job
+  followed by this request. Automatic escalation keeps a shorter single attempt and may fall back.
+- docAI's FIFO queue waits up to `QUOTATION_SERVICE_QUEUE_WAIT_S` (default 300 s) for a free slot.
+  The service worker timeout includes both the queue wait and extraction time. Clients must expect
   CPU extraction to take tens of seconds to minutes.
-- `QUOTATION_SERVICE_MAX_CONCURRENCY` (default 1) documents are processed at once. Others wait up
-  to `QUOTATION_SERVICE_QUEUE_WAIT_S` seconds, then get `429 busy`.
+- `QUOTATION_SERVICE_MAX_CONCURRENCY` (default 1) documents are processed at once. Requests beyond
+  the configured queue wait receive `429 busy` and a `Retry-After` header.
 
 ## Versioning
 

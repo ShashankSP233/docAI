@@ -37,7 +37,7 @@ def main() -> int:
         host=settings.host,
         port=settings.port,
         threads=settings.max_concurrency + 4,       # spare threads keep /v1/health responsive
-        channel_timeout=int(settings.request_timeout_s) + 60,
+        channel_timeout=int(settings.queue_wait_s + settings.request_timeout_s) + 60,
         max_request_body_size=settings.max_upload_bytes + 1024 * 1024,
         ident="quotation-service",
     )

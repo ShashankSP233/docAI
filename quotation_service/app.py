@@ -22,11 +22,44 @@ from .errors import (
     ApiError, Busy, FileTooLarge, InvalidRequest, Unauthorized, UnsupportedMediaType,
 )
 from .ollama_client import OllamaClient
+from .prompts import PROMPT_VERSION
 from .pipeline import Extractor
 
 log = logging.getLogger("quotation_service")
 
 MODES = {"auto", "text", "ocr"}
+
+
+class _FifoSlots:
+    """A bounded, FIFO request queue with a maximum time to wait for a slot."""
+
+    def __init__(self, capacity: int):
+        self.capacity = capacity
+        self.active = 0
+        self.waiting = []
+        self.condition = threading.Condition()
+
+    def acquire(self, timeout: float | None = None) -> bool:
+        waiter = object()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self.condition:
+            self.waiting.append(waiter)
+            while self.active >= self.capacity or self.waiting[0] is not waiter:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    self.waiting.remove(waiter)
+                    self.condition.notify_all()
+                    return False
+                self.condition.wait(remaining)
+            self.waiting.pop(0)
+            self.active += 1
+            self.condition.notify_all()
+            return True
+
+    def release(self) -> None:
+        with self.condition:
+            self.active -= 1
+            self.condition.notify_all()
 
 
 def create_app(settings: Settings | None = None, *, client=None, extractor=None) -> Flask:
@@ -36,7 +69,7 @@ def create_app(settings: Settings | None = None, *, client=None, extractor=None)
 
     client = client or OllamaClient(settings.ollama_url)
     extractor = extractor or Extractor(settings, client)
-    slots = threading.BoundedSemaphore(settings.max_concurrency)
+    slots = _FifoSlots(settings.max_concurrency)
     health_cache: dict = {"at": 0.0, "body": None, "status": 200}
 
     app = Flask(__name__)
@@ -124,7 +157,8 @@ def create_app(settings: Settings | None = None, *, client=None, extractor=None)
                 "api_version": API_VERSION,
                 "service_version": __version__,
                 "ollama": {"reachable": ollama["reachable"], "model": settings.model,
-                           "model_available": ollama["model_available"]},
+                           "model_available": ollama["model_available"],
+                           "prompt_version": PROMPT_VERSION},
                 "ocr": {"enabled": settings.ocr_enabled, "available": ocr},
                 "vision_fallback": bool(settings.vision_fallback and settings.vision_model),
             })
