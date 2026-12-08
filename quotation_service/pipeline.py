@@ -12,7 +12,7 @@ from .config import Settings
 from .errors import NoReadableText, OcrUnavailable
 from .normalize import build_quotation
 from .parsing import TextIndex
-from .prompts import build_text_messages, build_vision_messages
+from .prompts import PROMPT_VERSION, build_text_messages, build_vision_messages
 from .schema import model_schema
 
 NOTICE = (
@@ -162,6 +162,23 @@ def _overlay_positioned_cells(model_out: dict, text: str) -> dict:
     if summary:
         model_out["quoted_basic"] = summary.group(1)
         model_out["quoted_total"] = summary.group(2)
+    else:
+        basic = re.search(r"^TABLE BASIC: (.*?)\s*$", text, re.M)
+        grand = re.search(r"^TABLE GRAND TOTAL: (.*?)\s*$", text, re.M)
+        if basic:
+            model_out["quoted_basic"] = basic.group(1)
+        if grand:
+            model_out["quoted_total"] = grand.group(1)
+
+    # Prefer the clearly labelled printed tax summary over a model-picked
+    # line-item tax cell or a rounded-off amount.
+    for line in text.splitlines():
+        if not re.search(r"\b(?:total\s+(?:tax|gst)|(?:tax|gst)\s+total)\b", line, re.I):
+            continue
+        amounts = re.findall(r"(?<![A-Za-z])(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?", line)
+        if amounts:
+            model_out["gst_amount"] = amounts[-1]
+            break
     return model_out
 
 
@@ -262,7 +279,8 @@ class Extractor:
             "verification": "unverified",
             "notice": NOTICE,
             "document": document,
-            "model": {"provider": "ollama", "name": model_name, "vision": vision},
+            "model": {"provider": "ollama", "name": model_name, "vision": vision,
+                      "prompt_version": PROMPT_VERSION},
             "quotation": quotation,
             "warnings": warnings,
             "timing_ms": {

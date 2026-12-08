@@ -90,7 +90,7 @@ class Settings:
     min_text_chars: int = 40
     min_chars_per_page: int = 80
     max_concurrency: int = 1
-    queue_wait_s: float = 5.0
+    queue_wait_s: float = 300.0
 
     ocr_enabled: bool = True
     ocr_lang: str = "eng"

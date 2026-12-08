@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import re
+import shutil
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from statistics import median
 
 from .config import Settings
@@ -65,7 +68,9 @@ def _table_columns(rows: list[list[dict]]) -> dict[str, float] | None:
         found = {}
         for word in row:
             token = re.sub(r"[^a-z]", "", word["text"].lower())
-            if token in {"hsn", "make", "qty", "rate", "value", "total"}:
+            if token in {"hsn", "hsnsac", "sac", "hsncode", "saccode"}:
+                found.setdefault("hsn", word["x0"])
+            elif token in {"make", "qty", "rate", "value", "total"}:
                 found.setdefault(token, word["x0"])
         if all(key in found for key in ("hsn", "make", "qty", "rate", "value", "total")):
             return {"kind": "standard", "hsn": found["hsn"], "make": found["make"], "qty": found["qty"],
@@ -74,20 +79,34 @@ def _table_columns(rows: list[list[dict]]) -> dict[str, float] | None:
 
 
 def _numbered_table_columns(rows: list[list[dict]]) -> dict[str, float] | None:
-    """Find the headings for quotation tables with SN, Description, Qty, UoM, Rate."""
-    for row in rows:
+    """Find SN/Sl tables, including split headers and rows without a unit column."""
+    aliases = {
+        "sn": {"sn", "sno", "srno", "serial", "serialno"},
+        "description": {"description", "descriptionofgoods", "productdescription", "particulars"},
+        "hsn": {"hsn", "hsnsac", "sac", "hsncode", "saccode"},
+        "qty": {"qty", "quantity"},
+        "uom": {"uom", "unit"},
+        "rate": {"rate", "unitprice", "price"},
+        "amount": {"amount", "amt", "value"},
+    }
+    for start in range(len(rows)):
+        header_words = [word for row in rows[start:start + 3] for word in row]
+        tokens = [(re.sub(r"[^a-z]", "", word["text"].lower()), word["x0"]) for word in header_words]
         found = {}
-        for word in row:
-            token = re.sub(r"[^a-z]", "", word["text"].lower())
-            if token in {"sn", "description", "qty", "uom", "rate"}:
-                found.setdefault(token, word["x0"])
-        if all(key in found for key in ("sn", "qty", "uom", "rate")):
+        for index, (token, x) in enumerate(tokens):
+            for key, values in aliases.items():
+                if token in values:
+                    found.setdefault(key, x)
+            if token in {"sl", "sr"} and any(next_token == "no" for next_token, _ in tokens[index + 1:index + 3]):
+                found.setdefault("sn", x)
+        if all(key in found for key in ("sn", "description", "qty", "rate", "amount")):
             return {
                 "kind": "numbered", "sn": found["sn"],
                 # Some vendors center the heading far to the right of the first
                 # description word; the data column begins just after SN.
                 "description": found["sn"] + 15,
-                "qty": found["qty"], "uom": found["uom"], "rate": found["rate"],
+                "hsn": found.get("hsn"), "qty": found["qty"], "uom": found.get("uom"),
+                "rate": found["rate"], "amount": found["amount"],
             }
     return None
 
@@ -100,7 +119,8 @@ def _annotated_numbered_rows(rows: list[list[dict]], columns: dict[str, float]) 
                        and re.fullmatch(r"\d{1,2}[.)]?", w["text"])), None)
         if serial is None:
             continue
-        qty = next((w for w in row if columns["qty"] - 18 <= w["x0"] < columns["uom"] - 8
+        qty_end = (columns["uom"] - 8) if columns.get("uom") is not None else (columns["rate"] - 10)
+        qty = next((w for w in row if columns["qty"] - 18 <= w["x0"] < qty_end
                     and re.search(r"\d", w["text"])), None)
         if qty is not None:
             starts.append((index, serial))
@@ -116,6 +136,8 @@ def _annotated_numbered_rows(rows: list[list[dict]], columns: dict[str, float]) 
             flat = " ".join(w["text"] for w in words).lower()
             if "terms" in flat and "conditions" in flat or any(w["text"].lower() == "page" for w in words):
                 break
+            if row_index > 0 and re.search(r"\b(?:sub\s*total|grand\s*total|taxable\s*value|cgst|sgst|igst|gst|round(?:ing)?\s*off|total\s*(?:amount|value))\b", flat):
+                break
             kept.append(words)
         if not kept:
             continue
@@ -124,30 +146,48 @@ def _annotated_numbered_rows(rows: list[list[dict]], columns: dict[str, float]) 
         spec_parts = []
         qty = unit = rate = None
         for line_index, row in enumerate(kept):
-            main = [w["text"] for w in row if columns["description"] <= w["x0"] < columns["qty"] - 10]
+            description_end = columns.get("hsn") or (columns["qty"] - 10)
+            main = [w["text"] for w in row if columns["description"] <= w["x0"] < description_end]
             if line_index == 0:
                 desc_parts = main
-                qty_word = next((w["text"] for w in row if columns["qty"] - 18 <= w["x0"] < columns["uom"] - 8
+                qty_end = (columns["uom"] - 8) if columns.get("uom") is not None else (columns["rate"] - 10)
+                qty_word = next((w for w in row if columns["qty"] - 18 <= w["x0"] < qty_end
                                  and re.search(r"\d", w["text"])), None)
-                unit = next((w["text"] for w in row if columns["uom"] - 12 <= w["x0"] < columns["rate"] - 10
-                             and not re.search(r"\d", w["text"])), None)
-                qty = qty_word
+                qty = qty_word["text"] if qty_word else None
+                if columns.get("uom") is not None:
+                    unit = next((w["text"] for w in row if columns["uom"] - 12 <= w["x0"] < columns["rate"] - 10
+                                 and not re.search(r"\d", w["text"])), None)
+                elif qty_word:
+                    unit = next((w["text"] for w in row if w["x0"] >= qty_word["x1"] - 1
+                                 and w["x0"] < columns["rate"] - 10
+                                 and not re.search(r"\d", w["text"])), None)
             else:
                 spec_parts.extend(main)
             if rate is None:
                 rate = next((w["text"] for w in row if columns["rate"] - 18 <= w["x0"]
+                             and (columns.get("amount") is None or w["x0"] < columns["amount"] - 8)
                              and re.search(r"\d", w["text"])), None)
+        amount = None
+        if columns.get("amount") is not None:
+            for row in kept[:1]:
+                amount = next((w["text"] for w in row if columns["amount"] - 18 <= w["x0"]
+                               and re.search(r"\d", w["text"])), None)
 
         description = " ".join(desc_parts).strip()
         if not description or not qty or not rate:
             continue
         spec = " ".join(spec_parts).strip() or "not printed"
-        hsn_match = re.search(r"(?i)HSN\s*Code\s*:?\s*(\d{4,8})", spec)
-        hsn = hsn_match.group(1) if hsn_match else "not printed"
+        hsn_match = re.search(r"(?i)(?:HSN(?:\s*/\s*SAC)?|SAC)(?:\s*Code)?\s*:?\s*(\d{2,8})", spec)
+        hsn_word = None
+        if columns.get("hsn") is not None:
+            hsn_word = next((w["text"] for w in kept[0]
+                             if columns["hsn"] - 16 <= w["x0"] < columns["qty"] - 8
+                             and re.fullmatch(r"\d{2,8}", w["text"])), None)
+        hsn = hsn_word or (hsn_match.group(1) if hsn_match else "not printed")
         row_text = (
             f"TABLE SN ROW {serial['text'].rstrip('.)')}: description: {description}; HSN: {hsn}; "
             f"Make: not printed; Qty: {qty}; Unit: {unit or 'not printed'}; Rate: {rate}; "
-            f"Value: not printed; Tax cells: not printed; Total: not printed; Spec: {spec}"
+            f"Value: {amount or 'not printed'}; Tax cells: not printed; Total: not printed; Spec: {spec}"
         )
         result[start] = row_text
         consumed.update(range(start, start + len(kept)))
@@ -219,6 +259,23 @@ def _annotated_summary_row(row: list[dict], columns: dict[str, float]) -> str | 
     return f"TABLE SUMMARY: Basic: {basic[0]}; Grand Total: {grand[-1]}"
 
 
+def _annotated_numbered_summary_row(row: list[dict], columns: dict[str, float]) -> str | None:
+    """Preserve printed subtotal and payable rows in SN/Description/Amount layouts."""
+    row = sorted(row, key=lambda w: w["x0"])
+    if not row:
+        return None
+    label = " ".join(w["text"] for w in row if w["x0"] < columns["qty"] - 10).lower()
+    value_x = columns.get("amount") or columns["rate"]
+    values = [w["text"] for w in row if w["x0"] >= value_x - 18 and re.search(r"\d", w["text"])]
+    if not values:
+        return None
+    if re.search(r"grand\s*total|net\s*(?:payable|amount)|amount\s*payable|invoice\s*total", label):
+        return f"TABLE GRAND TOTAL: {values[-1]}"
+    if re.search(r"taxable\s*(?:value|amount)|basic\s*(?:value|amount)|sub\s*-?total|\btotal\b", label):
+        return f"TABLE BASIC: {values[-1]}"
+    return None
+
+
 def words_to_text(words: list[dict], y_tolerance: float = 3.0, column_gap: float = 14.0,
                   *, annotate_tables: bool = False, table_columns: dict | None = None) -> str:
     """Rebuilds visual rows from positioned words, marking wide gaps as column breaks.
@@ -257,6 +314,10 @@ def words_to_text(words: list[dict], y_tolerance: float = 3.0, column_gap: float
             summary = _annotated_summary_row(row, columns)
             if summary and columns.get("kind") == "standard":
                 lines.append(summary)
+                continue
+            numbered_summary = _annotated_numbered_summary_row(row, columns) if columns.get("kind") == "numbered" else None
+            if numbered_summary:
+                lines.append(numbered_summary)
                 continue
             annotated = _annotated_table_row(row, columns) if columns.get("kind") == "standard" else None
             if annotated:
@@ -369,10 +430,33 @@ def ocr_available(settings: Settings) -> bool:
     try:
         import pytesseract
 
+        _configure_tesseract(pytesseract)
         pytesseract.get_tesseract_version()
         return True
     except Exception:
         return False
+
+
+def _configure_tesseract(pytesseract) -> None:
+    """Find the OCR engine even when the service was not started by our script."""
+    configured = os.environ.get("QUOTATION_SERVICE_TESSERACT_CMD", "").strip()
+    if configured:
+        pytesseract.pytesseract.tesseract_cmd = configured
+        return
+
+    executable = shutil.which("tesseract")
+    if executable:
+        pytesseract.pytesseract.tesseract_cmd = executable
+        return
+
+    # The Windows installer does not always add its install folder to PATH.
+    for candidate in (
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tesseract-OCR" / "tesseract.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Tesseract-OCR" / "tesseract.exe",
+    ):
+        if candidate.is_file():
+            pytesseract.pytesseract.tesseract_cmd = str(candidate)
+            return
 
 
 def _prepare(image):

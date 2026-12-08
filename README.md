@@ -22,6 +22,8 @@ What it guarantees, and what it does not:
 - Every value is **unverified**. A person reviews and confirms each quotation in AppNote.
 - **No accuracy claim is made.** Accuracy depends on your model and your quotations; measure it
   (see "Evaluating before you rely on it").
+- Each response includes the model and prompt revision. AppNote stores this provenance with its
+  correction examples so recurring issues can be tied to the version that produced the reading.
 
 API contract: [docs/API.md](docs/API.md). Wiring into AppNote: [appnote-integration/APPLY.md](appnote-integration/APPLY.md).
 
@@ -32,6 +34,13 @@ API contract: [docs/API.md](docs/API.md). Wiring into AppNote: [appnote-integrat
 - [Ollama](https://ollama.com) on the same machine
 - Tesseract OCR (for scans and photos; not needed for PDFs that already contain text)
 - RAM: see "Sizing". As a starting point, 8 GB free for a ~3B model, 16 GB for ~7B.
+
+For a scanned PDF or image, DocAI runs Tesseract to read the page into text, then
+sends that text to the configured Ollama model to extract and structure the
+quotation fields. Searchable PDFs use their existing text layer and go straight
+to the same model. DocAI auto-detects the standard Windows Tesseract install
+path even when it is missing from `PATH`; set `QUOTATION_SERVICE_TESSERACT_CMD`
+in `.env` only for a nonstandard install.
 
 ## Install (Linux)
 
