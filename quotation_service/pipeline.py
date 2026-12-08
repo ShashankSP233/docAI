@@ -169,6 +169,16 @@ def _overlay_positioned_cells(model_out: dict, text: str) -> dict:
             model_out["quoted_basic"] = basic.group(1)
         if grand:
             model_out["quoted_total"] = grand.group(1)
+
+    # Prefer the clearly labelled printed tax summary over a model-picked
+    # line-item tax cell or a rounded-off amount.
+    for line in text.splitlines():
+        if not re.search(r"\b(?:total\s+(?:tax|gst)|(?:tax|gst)\s+total)\b", line, re.I):
+            continue
+        amounts = re.findall(r"(?<![A-Za-z])(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?", line)
+        if amounts:
+            model_out["gst_amount"] = amounts[-1]
+            break
     return model_out
 
 

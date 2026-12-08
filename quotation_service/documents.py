@@ -79,21 +79,34 @@ def _table_columns(rows: list[list[dict]]) -> dict[str, float] | None:
 
 
 def _numbered_table_columns(rows: list[list[dict]]) -> dict[str, float] | None:
-    """Find the headings for quotation tables with SN, Description, Qty, UoM, Rate."""
-    for row in rows:
+    """Find SN/Sl tables, including split headers and rows without a unit column."""
+    aliases = {
+        "sn": {"sn", "sno", "srno", "serial", "serialno"},
+        "description": {"description", "descriptionofgoods", "productdescription", "particulars"},
+        "hsn": {"hsn", "hsnsac", "sac", "hsncode", "saccode"},
+        "qty": {"qty", "quantity"},
+        "uom": {"uom", "unit"},
+        "rate": {"rate", "unitprice", "price"},
+        "amount": {"amount", "amt", "value"},
+    }
+    for start in range(len(rows)):
+        header_words = [word for row in rows[start:start + 3] for word in row]
+        tokens = [(re.sub(r"[^a-z]", "", word["text"].lower()), word["x0"]) for word in header_words]
         found = {}
-        for word in row:
-            token = re.sub(r"[^a-z]", "", word["text"].lower())
-            if token in {"sn", "description", "qty", "uom", "rate", "amount", "amt", "value"}:
-                found.setdefault(token, word["x0"])
-        if all(key in found for key in ("sn", "qty", "uom", "rate")):
+        for index, (token, x) in enumerate(tokens):
+            for key, values in aliases.items():
+                if token in values:
+                    found.setdefault(key, x)
+            if token in {"sl", "sr"} and any(next_token == "no" for next_token, _ in tokens[index + 1:index + 3]):
+                found.setdefault("sn", x)
+        if all(key in found for key in ("sn", "description", "qty", "rate", "amount")):
             return {
                 "kind": "numbered", "sn": found["sn"],
                 # Some vendors center the heading far to the right of the first
                 # description word; the data column begins just after SN.
                 "description": found["sn"] + 15,
-                "qty": found["qty"], "uom": found["uom"], "rate": found["rate"],
-                "amount": min((found[k] for k in ("amount", "amt", "value") if k in found), default=None),
+                "hsn": found.get("hsn"), "qty": found["qty"], "uom": found.get("uom"),
+                "rate": found["rate"], "amount": found["amount"],
             }
     return None
 
@@ -106,7 +119,8 @@ def _annotated_numbered_rows(rows: list[list[dict]], columns: dict[str, float]) 
                        and re.fullmatch(r"\d{1,2}[.)]?", w["text"])), None)
         if serial is None:
             continue
-        qty = next((w for w in row if columns["qty"] - 18 <= w["x0"] < columns["uom"] - 8
+        qty_end = (columns["uom"] - 8) if columns.get("uom") is not None else (columns["rate"] - 10)
+        qty = next((w for w in row if columns["qty"] - 18 <= w["x0"] < qty_end
                     and re.search(r"\d", w["text"])), None)
         if qty is not None:
             starts.append((index, serial))
@@ -132,14 +146,21 @@ def _annotated_numbered_rows(rows: list[list[dict]], columns: dict[str, float]) 
         spec_parts = []
         qty = unit = rate = None
         for line_index, row in enumerate(kept):
-            main = [w["text"] for w in row if columns["description"] <= w["x0"] < columns["qty"] - 10]
+            description_end = columns.get("hsn") or (columns["qty"] - 10)
+            main = [w["text"] for w in row if columns["description"] <= w["x0"] < description_end]
             if line_index == 0:
                 desc_parts = main
-                qty_word = next((w["text"] for w in row if columns["qty"] - 18 <= w["x0"] < columns["uom"] - 8
+                qty_end = (columns["uom"] - 8) if columns.get("uom") is not None else (columns["rate"] - 10)
+                qty_word = next((w for w in row if columns["qty"] - 18 <= w["x0"] < qty_end
                                  and re.search(r"\d", w["text"])), None)
-                unit = next((w["text"] for w in row if columns["uom"] - 12 <= w["x0"] < columns["rate"] - 10
-                             and not re.search(r"\d", w["text"])), None)
-                qty = qty_word
+                qty = qty_word["text"] if qty_word else None
+                if columns.get("uom") is not None:
+                    unit = next((w["text"] for w in row if columns["uom"] - 12 <= w["x0"] < columns["rate"] - 10
+                                 and not re.search(r"\d", w["text"])), None)
+                elif qty_word:
+                    unit = next((w["text"] for w in row if w["x0"] >= qty_word["x1"] - 1
+                                 and w["x0"] < columns["rate"] - 10
+                                 and not re.search(r"\d", w["text"])), None)
             else:
                 spec_parts.extend(main)
             if rate is None:
@@ -157,7 +178,12 @@ def _annotated_numbered_rows(rows: list[list[dict]], columns: dict[str, float]) 
             continue
         spec = " ".join(spec_parts).strip() or "not printed"
         hsn_match = re.search(r"(?i)(?:HSN(?:\s*/\s*SAC)?|SAC)(?:\s*Code)?\s*:?\s*(\d{2,8})", spec)
-        hsn = hsn_match.group(1) if hsn_match else "not printed"
+        hsn_word = None
+        if columns.get("hsn") is not None:
+            hsn_word = next((w["text"] for w in kept[0]
+                             if columns["hsn"] - 16 <= w["x0"] < columns["qty"] - 8
+                             and re.fullmatch(r"\d{2,8}", w["text"])), None)
+        hsn = hsn_word or (hsn_match.group(1) if hsn_match else "not printed")
         row_text = (
             f"TABLE SN ROW {serial['text'].rstrip('.)')}: description: {description}; HSN: {hsn}; "
             f"Make: not printed; Qty: {qty}; Unit: {unit or 'not printed'}; Rate: {rate}; "

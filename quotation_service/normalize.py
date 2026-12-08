@@ -21,6 +21,71 @@ from .parsing import (
     TextIndex, clean, fold, parse_amount, parse_currency, parse_date, parse_gstin, parse_hsn,
     parse_pan, parse_percent, parse_period, parse_quantity,
 )
+
+_GSTIN_CANDIDATE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", re.I)
+_BUYER_SECTION = re.compile(
+    r"\b(?:details\s+of\s+buyer|buyer\s+details|billed\s+to|bill\s+to|"
+    r"consignee|shipped\s+to|ship\s+to|customer\s+details|purchaser\s+details)\b", re.I,
+)
+_SELLER_LABEL = re.compile(r"\b(?:supplier|vendor|seller|sold\s+by|our\s+gstin)\b", re.I)
+
+
+def _supplier_gstin(raw, index: TextIndex | None, warnings: list[dict]) -> str | None:
+    """Choose a GSTIN from the supplier area; never mistake a buyer-block GSTIN for it."""
+    model_value, _ = parse_gstin(raw)
+    if index is None:
+        return model_value
+
+    candidates = []
+    first_buyer = None
+    for line_number, (page, line) in enumerate(index.lines):
+        marker = _BUYER_SECTION.search(line)
+        if marker and first_buyer is None:
+            first_buyer = (line_number, marker.start())
+        for match in _GSTIN_CANDIDATE.finditer(line):
+            value, _ = parse_gstin(match.group())
+            if value:
+                candidates.append({
+                    "value": value, "line_number": line_number, "page": page,
+                    "line": line, "start": match.start(),
+                })
+
+    if not candidates:
+        return model_value
+
+    seller_candidates = []
+    for candidate in candidates:
+        line_number = candidate["line_number"]
+        line = candidate["line"]
+        context = " ".join(text for _, text in index.lines[max(0, line_number - 2):line_number + 1])
+        is_before_buyer = first_buyer is not None and (
+            line_number < first_buyer[0]
+            or (line_number == first_buyer[0] and candidate["start"] < first_buyer[1])
+        )
+        if is_before_buyer or _SELLER_LABEL.search(context):
+            seller_candidates.append(candidate)
+
+    if seller_candidates:
+        # Keep the model's choice only when it is in the supplier area; otherwise
+        # use the earliest GSTIN before the buyer/consignee block.
+        chosen = next((c for c in seller_candidates if c["value"] == model_value), seller_candidates[0])
+        if model_value and chosen["value"] != model_value:
+            warnings.append({
+                "code": "gstin_party_corrected", "path": "quotation.vendor.gstin",
+                "message": "The model selected a GSTIN from the buyer/consignee area. The supplier-side GSTIN from the quotation header was selected instead.",
+            })
+        return chosen["value"]
+
+    # When the document has several GSTINs, or its only GSTIN is in the
+    # buyer/consignee section, avoid assigning a buyer's GSTIN to the supplier.
+    if len({c["value"] for c in candidates}) > 1 or first_buyer is not None:
+        warnings.append({
+            "code": "gstin_party_ambiguous", "path": "quotation.vendor.gstin",
+            "message": "Multiple GSTINs appear in the quotation, but none could be assigned confidently to the supplier. The supplier GSTIN was left blank for review.",
+        })
+        return None
+
+    return candidates[0]["value"]
 from .schema import MAX_LINE_ITEMS
 
 
@@ -201,11 +266,12 @@ def build_quotation(model_output: dict, index: TextIndex | None, buyer_hint: str
     warnings: list[dict] = []
     b = _Builder(index, warnings)
     raw = model_output if isinstance(model_output, dict) else {}
+    supplier_gstin = _supplier_gstin(raw.get("vendor_gstin"), b.index, warnings)
 
     vendor = {
         "name": b.text("quotation.vendor.name", raw.get("vendor_name"), 200),
         "city": b.text("quotation.vendor.city", raw.get("vendor_city"), 100),
-        "gstin": b.identifier("quotation.vendor.gstin", raw.get("vendor_gstin"), "gstin"),
+        "gstin": b.identifier("quotation.vendor.gstin", supplier_gstin, "gstin"),
         "pan": b.identifier("quotation.vendor.pan", raw.get("vendor_pan"), "pan"),
     }
     buyer = {"name": b.text("quotation.buyer.name", raw.get("buyer_name"), 200)}
